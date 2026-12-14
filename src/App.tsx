@@ -134,73 +134,89 @@ function App() {
     try {
       const bytes = await file.arrayBuffer();
       const workbook = XLSX.read(bytes, { type: 'array', cellDates: true });
-      const sheetName = workbook.SheetNames[0];
-      if (!sheetName) throw new Error('This workbook has no worksheets.');
-      const sheet = workbook.Sheets[sheetName];
-      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '', raw: false });
-      if (!rawRows.length) throw new Error('The first worksheet has no data rows.');
-      const headers = Object.keys(rawRows[0]).filter(h => h.trim());
-      if (!headers.length) throw new Error('No column headers were found in the first row.');
+      if (!workbook.SheetNames.length) throw new Error('This workbook has no worksheets.');
 
-      const target = activeCategory;
-      const category: Category = target || {
-        id: uid(), name: sheetName.slice(0, 60) || file.name.replace(/\\.(xlsx|xls|csv)$/i, ''),
-        icon: '▦', color: palette[categories.length % palette.length],
-        createdAt: new Date().toISOString(),
-        fields: headers.map((name, i) => ({ id: uid(), name: name.trim() || `Column ${i + 1}`, type: 'text' as FieldType }))
-      };
       const normalize = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-      const fields = [...category.fields];
-      const headerFieldIds = new Map<string, string>();
-      for (const header of headers) {
-        let field = fields.find(f => normalize(f.name) === normalize(header));
-        if (!field) {
-          field = { id: uid(), name: header.trim(), type: 'text' };
-          fields.push(field);
-        }
-        headerFieldIds.set(header, field.id);
-      }
-      const existingKeys = new Set(records.filter(r => r.categoryId === category.id).map(r => JSON.stringify(r.values)));
+      const singleSheetTarget = workbook.SheetNames.length === 1 ? activeCategory : undefined;
+      const plans: { category: Category; fields: Field[]; rows: RecordRow[]; sheetName: string; found: number; duplicates: number; newFields: number }[] = [];
+      let skippedSheets = 0;
       const now = new Date().toISOString();
-      const imported: RecordRow[] = [];
-      let duplicates = 0;
-      for (const source of rawRows) {
-        const values: Record<string, unknown> = {};
+
+      for (const sheetName of workbook.SheetNames) {
+        const sheet = workbook.Sheets[sheetName];
+        const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '', raw: false });
+        if (!rawRows.length) { skippedSheets++; continue; }
+        const headers = Object.keys(rawRows[0]).filter(h => h.trim());
+        if (!headers.length) { skippedSheets++; continue; }
+
+        const existingByName = categories.find(c => normalize(c.name) === normalize(sheetName));
+        const target = singleSheetTarget || existingByName;
+        const category: Category = target || {
+          id: uid(), name: sheetName.slice(0, 60) || file.name.replace(/\\.(xlsx|xls|csv)$/i, ''),
+          icon: '▦', color: palette[(categories.length + plans.length) % palette.length],
+          createdAt: now,
+          fields: headers.map((name, i) => ({ id: uid(), name: name.trim() || `Column ${i + 1}`, type: 'text' as FieldType }))
+        };
+        const fields = [...category.fields];
+        const headerFieldIds = new Map<string, string>();
         for (const header of headers) {
-          const field = fields.find(f => f.id === headerFieldIds.get(header))!;
-          const raw = source[header];
-          let value: unknown = raw ?? '';
-          if (field.type === 'checkbox') {
-            const text = String(raw).trim().toLowerCase();
-            value = raw === true || ['true', 'yes', 'y', '1', 'checked'].includes(text);
-          } else if (field.type === 'number' && raw !== '') {
-            const number = Number(raw);
-            value = Number.isFinite(number) ? number : raw;
-          } else if (raw instanceof Date) {
-            value = raw.toISOString().slice(0, 10);
+          let field = fields.find(f => normalize(f.name) === normalize(header));
+          if (!field) {
+            field = { id: uid(), name: header.trim(), type: 'text' };
+            fields.push(field);
           }
-          values[field.id] = value;
+          headerFieldIds.set(header, field.id);
         }
-        const key = JSON.stringify(values);
-        if (existingKeys.has(key)) { duplicates++; continue; }
-        existingKeys.add(key);
-        imported.push({ id: uid(), categoryId: category.id, values, createdAt: now, updatedAt: now });
+
+        const existingKeys = new Set(records.filter(r => r.categoryId === category.id).map(r => JSON.stringify(r.values)));
+        const imported: RecordRow[] = [];
+        let duplicates = 0;
+        for (const source of rawRows) {
+          const values: Record<string, unknown> = {};
+          for (const header of headers) {
+            const field = fields.find(f => f.id === headerFieldIds.get(header))!;
+            const raw = source[header];
+            let value: unknown = raw ?? '';
+            if (field.type === 'checkbox') {
+              const text = String(raw).trim().toLowerCase();
+              value = raw === true || ['true', 'yes', 'y', '1', 'checked'].includes(text);
+            } else if (field.type === 'number' && raw !== '') {
+              const number = Number(raw);
+              value = Number.isFinite(number) ? number : raw;
+            } else if (raw instanceof Date) {
+              value = raw.toISOString().slice(0, 10);
+            }
+            values[field.id] = value;
+          }
+          const key = JSON.stringify(values);
+          if (existingKeys.has(key)) { duplicates++; continue; }
+          existingKeys.add(key);
+          imported.push({ id: uid(), categoryId: category.id, values, createdAt: now, updatedAt: now });
+        }
+        plans.push({ category, fields, rows: imported, sheetName, found: rawRows.length, duplicates, newFields: fields.length - category.fields.length });
       }
-      if (!imported.length) {
-        setNotice(`No new rows to import. ${duplicates} duplicate rows were skipped.`);
+
+      if (!plans.length) throw new Error('No worksheets with header rows and data were found.');
+      const totalRows = plans.reduce((sum, plan) => sum + plan.rows.length, 0);
+      const totalDuplicates = plans.reduce((sum, plan) => sum + plan.duplicates, 0);
+      const summary = plans.map(plan => `• ${plan.sheetName}: ${plan.found} found, ${plan.rows.length} new, ${plan.duplicates} duplicates`).join('\\n');
+      if (!totalRows) {
+        setNotice(`No new rows to import. ${totalDuplicates} duplicate rows were skipped.`);
         return;
       }
-      const extraFields = fields.length - category.fields.length;
-      const confirmed = confirm(`Import preview\n\nWorksheet: ${sheetName}\nRows found: ${rawRows.length}\nNew rows: ${imported.length}\nDuplicates skipped: ${duplicates}\nNew columns: ${extraFields}\n\n${target ? 'Add these rows to ' + category.name : 'Create collection ' + category.name + ' and import these rows'}?`);
+      const confirmed = confirm(`Import preview\\n\\nWorksheets: ${plans.length}\\nNew rows: ${totalRows}\\nDuplicates skipped: ${totalDuplicates}\\nEmpty sheets skipped: ${skippedSheets}\\n\\n${summary}\\n\\nImport each worksheet as its own collection? A single-sheet file will use the selected collection when one is open.`);
       if (!confirmed) return;
+
       const db = await database();
       const tx = db.transaction(['categories', 'records'], 'readwrite');
-      await tx.objectStore('categories').put({ ...category, fields });
-      for (const row of imported) await tx.objectStore('records').put(row);
+      for (const plan of plans) {
+        await tx.objectStore('categories').put({ ...plan.category, fields: plan.fields });
+        for (const row of plan.rows) await tx.objectStore('records').put(row);
+      }
       await tx.done;
       await refresh();
-      setActive(category.id);
-      setNotice(`Imported ${imported.length} rows. ${duplicates} duplicates skipped.`);
+      setActive(plans[plans.length - 1].category.id);
+      setNotice(`Imported ${totalRows} rows across ${plans.length} worksheets. ${totalDuplicates} duplicates skipped.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Excel import failed.');
     } finally {
