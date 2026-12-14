@@ -191,7 +191,7 @@ function App() {
         return;
       }
       const extraFields = fields.length - category.fields.length;
-      const confirmed = confirm(`Import preview\\n\\nWorksheet: ${sheetName}\\nRows found: ${rawRows.length}\\nNew rows: ${imported.length}\\nDuplicates skipped: ${duplicates}\\nNew columns: ${extraFields}\\n\\n${target ? 'Add these rows to ' + category.name : 'Create collection ' + category.name + ' and import these rows'}?`);
+      const confirmed = confirm(`Import preview\n\nWorksheet: ${sheetName}\nRows found: ${rawRows.length}\nNew rows: ${imported.length}\nDuplicates skipped: ${duplicates}\nNew columns: ${extraFields}\n\n${target ? 'Add these rows to ' + category.name : 'Create collection ' + category.name + ' and import these rows'}?`);
       if (!confirmed) return;
       const db = await database();
       const tx = db.transaction(['categories', 'records'], 'readwrite');
