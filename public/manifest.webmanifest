@@ -1,0 +1,9 @@
+{
+  "name": "SmartDesk",
+  "short_name": "SmartDesk",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f8fc",
+  "theme_color": "#f7f8fc",
+  "icons": []
+}
