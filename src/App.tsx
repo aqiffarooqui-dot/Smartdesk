@@ -159,13 +159,35 @@ function App() {
         };
         const fields = [...category.fields];
         const headerFieldIds = new Map<string, string>();
+        const mappingLines: string[] = [];
         for (const header of headers) {
-          let field = fields.find(f => normalize(f.name) === normalize(header));
+          const matched = fields.find(f => normalize(f.name) === normalize(header));
+          const choices = fields.map((f, i) => `${i + 1}. ${f.name} (${f.type})`).join('\\n');
+          const choice = window.prompt(
+            `Map Excel column "${header}" to a SmartDesk field.\\nEnter a field number, or leave blank to create a new field.\\n\\n${choices || 'No existing fields'}`,
+            matched ? String(fields.indexOf(matched) + 1) : ''
+          );
+          if (choice === null) throw new Error('Import cancelled during column mapping.');
+          const selectedIndex = Number(choice.trim()) - 1;
+          let field = Number.isInteger(selectedIndex) && selectedIndex >= 0 && selectedIndex < fields.length
+            ? fields[selectedIndex]
+            : undefined;
           if (!field) {
-            field = { id: uid(), name: header.trim(), type: 'text' };
+            const typeChoice = window.prompt(
+              `Choose data type for "${header}": text, number, date, select, checkbox`,
+              'text'
+            );
+            if (typeChoice === null) throw new Error('Import cancelled during column mapping.');
+            const allowed: FieldType[] = ['text', 'number', 'date', 'select', 'checkbox'];
+            const selectedType = allowed.includes(typeChoice.trim().toLowerCase() as FieldType)
+              ? typeChoice.trim().toLowerCase() as FieldType
+              : 'text';
+            field = { id: uid(), name: header.trim() || `Column ${fields.length + 1}`, type: selectedType };
+            if (selectedType === 'select') field.options = [];
             fields.push(field);
           }
           headerFieldIds.set(header, field.id);
+          mappingLines.push(`${header} → ${field.name} (${field.type})`);
         }
 
         const existingKeys = new Set(records.filter(r => r.categoryId === category.id).map(r => JSON.stringify(r.values)));
@@ -199,7 +221,7 @@ function App() {
       if (!plans.length) throw new Error('No worksheets with header rows and data were found.');
       const totalRows = plans.reduce((sum, plan) => sum + plan.rows.length, 0);
       const totalDuplicates = plans.reduce((sum, plan) => sum + plan.duplicates, 0);
-      const summary = plans.map(plan => `• ${plan.sheetName}: ${plan.found} found, ${plan.rows.length} new, ${plan.duplicates} duplicates`).join('\\n');
+      const summary = plans.map(plan => `• ${plan.sheetName}: ${plan.found} found, ${plan.rows.length} new, ${plan.duplicates} duplicates, ${plan.newFields} new fields`).join('\\n');
       if (!totalRows) {
         setNotice(`No new rows to import. ${totalDuplicates} duplicate rows were skipped.`);
         return;
