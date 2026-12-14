@@ -66,6 +66,7 @@ function App() {
   const [notice, setNotice] = useState('');
   const [mobileNav, setMobileNav] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const excelRef = useRef<HTMLInputElement>(null);
 
   async function refresh() {
     const db = await database();
@@ -128,6 +129,85 @@ function App() {
     }
     setNotice('CSV export started');
   }
+  async function importExcel(file?: File) {
+    if (!file) return;
+    try {
+      const bytes = await file.arrayBuffer();
+      const workbook = XLSX.read(bytes, { type: 'array', cellDates: true });
+      const sheetName = workbook.SheetNames[0];
+      if (!sheetName) throw new Error('This workbook has no worksheets.');
+      const sheet = workbook.Sheets[sheetName];
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '', raw: false });
+      if (!rawRows.length) throw new Error('The first worksheet has no data rows.');
+      const headers = Object.keys(rawRows[0]).filter(h => h.trim());
+      if (!headers.length) throw new Error('No column headers were found in the first row.');
+
+      const target = activeCategory;
+      const category: Category = target || {
+        id: uid(), name: sheetName.slice(0, 60) || file.name.replace(/\\.(xlsx|xls|csv)$/i, ''),
+        icon: '▦', color: palette[categories.length % palette.length],
+        createdAt: new Date().toISOString(),
+        fields: headers.map((name, i) => ({ id: uid(), name: name.trim() || `Column ${i + 1}`, type: 'text' as FieldType }))
+      };
+      const normalize = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      const fields = [...category.fields];
+      const headerFieldIds = new Map<string, string>();
+      for (const header of headers) {
+        let field = fields.find(f => normalize(f.name) === normalize(header));
+        if (!field) {
+          field = { id: uid(), name: header.trim(), type: 'text' };
+          fields.push(field);
+        }
+        headerFieldIds.set(header, field.id);
+      }
+      const existingKeys = new Set(records.filter(r => r.categoryId === category.id).map(r => JSON.stringify(r.values)));
+      const now = new Date().toISOString();
+      const imported: RecordRow[] = [];
+      let duplicates = 0;
+      for (const source of rawRows) {
+        const values: Record<string, unknown> = {};
+        for (const header of headers) {
+          const field = fields.find(f => f.id === headerFieldIds.get(header))!;
+          const raw = source[header];
+          let value: unknown = raw ?? '';
+          if (field.type === 'checkbox') {
+            const text = String(raw).trim().toLowerCase();
+            value = raw === true || ['true', 'yes', 'y', '1', 'checked'].includes(text);
+          } else if (field.type === 'number' && raw !== '') {
+            const number = Number(raw);
+            value = Number.isFinite(number) ? number : raw;
+          } else if (raw instanceof Date) {
+            value = raw.toISOString().slice(0, 10);
+          }
+          values[field.id] = value;
+        }
+        const key = JSON.stringify(values);
+        if (existingKeys.has(key)) { duplicates++; continue; }
+        existingKeys.add(key);
+        imported.push({ id: uid(), categoryId: category.id, values, createdAt: now, updatedAt: now });
+      }
+      if (!imported.length) {
+        setNotice(`No new rows to import. ${duplicates} duplicate rows were skipped.`);
+        return;
+      }
+      const extraFields = fields.length - category.fields.length;
+      const confirmed = confirm(`Import preview\\n\\nWorksheet: ${sheetName}\\nRows found: ${rawRows.length}\\nNew rows: ${imported.length}\\nDuplicates skipped: ${duplicates}\\nNew columns: ${extraFields}\\n\\n${target ? 'Add these rows to ' + category.name : 'Create collection ' + category.name + ' and import these rows'}?`);
+      if (!confirmed) return;
+      const db = await database();
+      const tx = db.transaction(['categories', 'records'], 'readwrite');
+      await tx.objectStore('categories').put({ ...category, fields });
+      for (const row of imported) await tx.objectStore('records').put(row);
+      await tx.done;
+      await refresh();
+      setActive(category.id);
+      setNotice(`Imported ${imported.length} rows. ${duplicates} duplicates skipped.`);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Excel import failed.');
+    } finally {
+      if (excelRef.current) excelRef.current.value = '';
+    }
+  }
+
   async function backup() {
     const archive: Workspace = { version: 1, exportedAt: new Date().toISOString(), categories, records };
     download('SmartDesk-Backup-'+new Date().toISOString().slice(0,10)+'.json', JSON.stringify(archive, null, 2), 'application/json');
@@ -167,7 +247,7 @@ function App() {
       <div className="sidebar-bottom">
         <div className="storage-card"><div className="storage-icon"><HardDrive size={16}/></div><div><b>Local storage</b><small>Your data stays on this device</small></div><span className="online-dot"/></div>
         <div className="nav-label">PREFERENCES</div>
-        <button className="nav-item" onClick={backup}><ShieldCheck size={18}/> Export backup</button><button className="nav-item" onClick={()=>fileRef.current?.click()}><ArrowUpFromLine size={18}/> Restore backup</button>
+        <button className="nav-item" onClick={()=>excelRef.current?.click()}><FileSpreadsheet size={18}/> Import Excel</button><button className="nav-item" onClick={backup}><ShieldCheck size={18}/> Export backup</button><button className="nav-item" onClick={()=>fileRef.current?.click()}><ArrowUpFromLine size={18}/> Restore backup</button>
         <button className="nav-item" onClick={()=>setNotice('Team accounts and cloud sync are planned for Phase 3.')}><Users size={18}/> Team & sharing <span className="soon">SOON</span></button>
         <div className="profile-row"><div className="profile-avatar">A</div><div><b>Workspace owner</b><small>Local account</small></div><Settings2 size={17}/></div>
       </div>
@@ -176,7 +256,7 @@ function App() {
     <main className="main-area">
       <header className="topbar"><div className="top-left"><button className="icon-btn mobile-menu" onClick={()=>setMobileNav(true)}><Menu size={20}/></button><div className="breadcrumb">Workspace <span>/</span> <b>{activeCategory?.name || 'Overview'}</b></div></div><div className="top-actions"><div className="global-search"><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search anything…"/><kbd>⌘ K</kbd></div><button className="icon-btn" title="Local-only mode"><Cloud size={18}/><span className="status-dot"/></button><button className="icon-btn" title="Data safety"><LockKeyhole size={17}/></button></div></header>
       <div className="content">
-        <div className="welcome-row"><div><div className="eyebrow"><Sparkles size={14}/> YOUR WORK, IN ONE PLACE</div><h1>{activeCategory ? activeCategory.name : 'Good to see you.'}</h1><p>{activeCategory ? 'Keep this collection tidy, searchable and exportable.' : 'A calmer space for everything you need to keep track of.'}</p></div><div className="welcome-actions"><button className="btn btn-secondary" onClick={exportXlsx}><ArrowDownToLine size={16}/> Export Excel</button><button className="btn btn-primary" onClick={()=>activeCategory ? openRecord() : setModal('category')}><Plus size={17}/> {activeCategory ? 'Add record' : 'New category'}</button></div></div>
+        <div className="welcome-row"><div><div className="eyebrow"><Sparkles size={14}/> YOUR WORK, IN ONE PLACE</div><h1>{activeCategory ? activeCategory.name : 'Good to see you.'}</h1><p>{activeCategory ? 'Keep this collection tidy, searchable and exportable.' : 'A calmer space for everything you need to keep track of.'}</p></div><div className="welcome-actions"><button className="btn btn-secondary" onClick={()=>excelRef.current?.click()}><ArrowUpFromLine size={16}/> Import Excel</button><button className="btn btn-secondary" onClick={exportXlsx}><ArrowDownToLine size={16}/> Export Excel</button><button className="btn btn-primary" onClick={()=>activeCategory ? openRecord() : setModal('category')}><Plus size={17}/> {activeCategory ? 'Add record' : 'New category'}</button></div></div>
         {!activeCategory && <div className="stats-grid"><div className="stat-card"><div className="stat-top"><span>Total records</span><div className="stat-icon purple"><Database size={17}/></div></div><strong>{total}</strong><small>Across all categories</small></div><div className="stat-card"><div className="stat-top"><span>Categories</span><div className="stat-icon green"><Folder size={17}/></div></div><strong>{categories.length}</strong><small>Your custom collections</small></div><div className="stat-card"><div className="stat-top"><span>Completed items</span><div className="stat-icon amber"><Check size={17}/></div></div><strong>{completed}</strong><small>Based on status fields</small></div><div className="stat-card"><div className="stat-top"><span>Data protection</span><div className="stat-icon blue"><ShieldCheck size={17}/></div></div><strong className="stat-word">Local-first</strong><small>Exportable at any time</small></div></div>}
         {!activeCategory && <div className="section-heading"><div><h2>Your collections</h2><p>Everything organized into simple, searchable spaces.</p></div><button className="text-btn" onClick={()=>setModal('category')}><FolderPlus size={16}/> Create category</button></div>}
         {!activeCategory && <div className="collection-grid">{categories.map(c=><button className="collection-card" key={c.id} onClick={()=>setActive(c.id)}><div className="collection-top"><div className="collection-icon" style={{background:c.color+'18',color:c.color}}>{c.icon}</div><MoreHorizontal size={18} className="muted-icon"/></div><b>{c.name}</b><span>{records.filter(r=>r.categoryId===c.id).length} records · {c.fields.length} fields</span><div className="collection-footer"><span>Open collection</span><span className="arrow">↗</span></div></button>)}
@@ -196,7 +276,7 @@ function App() {
       {modal==='category' ? <div className="modal-body"><label>Collection name<input autoFocus value={categoryName} onChange={e=>setCategoryName(e.target.value)} placeholder="e.g. Monthly reports"/></label><div className="field-builder-head"><b>Fields</b><span>Choose the information you want to store.</span></div>{categoryFields.map((f,i)=><div className="field-builder" key={f.id}><input value={f.name} onChange={e=>setCategoryFields(old=>old.map(x=>x.id===f.id?{...x,name:e.target.value}:x))} placeholder="Field name"/><select value={f.type} onChange={e=>setCategoryFields(old=>old.map(x=>x.id===f.id?{...x,type:e.target.value as FieldType}:x))}><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="select">Dropdown</option><option value="checkbox">Checkbox</option></select><button className="tiny-icon" onClick={()=>setCategoryFields(old=>old.length>1?old.filter(x=>x.id!==f.id):old)}><Trash2 size={15}/></button></div>)}<button className="text-btn add-field" onClick={()=>setCategoryFields(old=>[...old,{id:uid(),name:'',type:'text'}])}><Plus size={15}/> Add field</button></div> : <div className="modal-body">{activeCategory?.fields.map(f=><label key={f.id}>{f.name}{f.type==='checkbox'?<span className="checkbox-line"><input type="checkbox" checked={Boolean(recordValues[f.id])} onChange={e=>setRecordValues(v=>({...v,[f.id]:e.target.checked}))}/> Yes</span>:f.type==='select'?<select value={String(recordValues[f.id]??'')} onChange={e=>setRecordValues(v=>({...v,[f.id]:e.target.value}))}><option value="">Select…</option>{(f.options||['Not started','In progress','Completed']).map(o=><option key={o}>{o}</option>)}</select>:<input type={f.type==='number'?'number':f.type==='date'?'date':'text'} value={String(recordValues[f.id]??'')} onChange={e=>setRecordValues(v=>({...v,[f.id]:e.target.value}))} placeholder={'Enter '+f.name.toLowerCase()}/>}</label>)}</div>}
       <div className="modal-actions"><button className="btn btn-secondary" onClick={()=>setModal(null)}>Cancel</button><button className="btn btn-primary" onClick={modal==='category'?createCategory:saveRecord}>{modal==='category'?'Create collection':editing?'Save changes':'Add record'}</button></div>
     </div></div>}
-    <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={e=>restore(e.target.files?.[0])}/>
+    <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={e=>restore(e.target.files?.[0])}/><input ref={excelRef} type="file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv" hidden onChange={e=>importExcel(e.target.files?.[0])}/>
   </div>;
 }
 export default App;
