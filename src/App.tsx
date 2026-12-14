@@ -15,12 +15,13 @@ type Category = { id: string; name: string; icon: string; color: string; fields:
 type RecordRow = { id: string; categoryId: string; values: Record<string, unknown>; createdAt: string; updatedAt: string };
 type Workspace = { version: 1; exportedAt: string; categories: Category[]; records: RecordRow[] };
 const DB_NAME = 'smartdesk-local';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 let dbPromise: Promise<IDBPDatabase> | undefined;
 function database() {
   if (!dbPromise) dbPromise = openDB(DB_NAME, DB_VERSION, {
     upgrade(db) {
       if (!db.objectStoreNames.contains('categories')) db.createObjectStore('categories', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
       if (!db.objectStoreNames.contains('records')) {
         const store = db.createObjectStore('records', { keyPath: 'id' });
         store.createIndex('categoryId', 'categoryId');
@@ -70,11 +71,14 @@ function App() {
     const db = await database();
     let cats = await db.getAll('categories');
     let rows = await db.getAll('records');
-    if (!cats.length) {
+    const seeded = await db.get('meta', 'seeded');
+    if (!seeded) {
       const tx = db.transaction(['categories', 'records'], 'readwrite');
       for (const c of starter) await tx.objectStore('categories').put(c);
       for (const r of sampleRecords) await tx.objectStore('records').put(r);
-      await tx.done; cats = starter; rows = sampleRecords;
+      await tx.done;
+      await db.put('meta', true, 'seeded');
+      cats = starter; rows = sampleRecords;
     }
     setCategories(cats); setRecords(rows); setLoading(false);
   }
