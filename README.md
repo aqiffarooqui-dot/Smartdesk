@@ -4,7 +4,7 @@ A local-first, Excel-compatible work organizer for individuals and teams.
 
 ## Phase 1 status
 
-This repository starts the SmartDesk foundation: responsive workspace UI, custom categories and fields, record CRUD, IndexedDB persistence, global search, XLSX/CSV export, and portable JSON backup/restore.
+This repository starts the SmartDesk foundation: responsive workspace UI, custom categories and fields, record CRUD, IndexedDB persistence, global search, XLSX/CSV import and export, duplicate-aware bulk import, and portable JSON backup/restore.
 
 ## Data ownership
 
@@ -36,7 +36,7 @@ The XLSX workbook contains one worksheet per category. The JSON backup is the co
 ## Roadmap
 
 - Phase 1: Local-first foundation and portable data.
-- Phase 2: Advanced Excel import, column mapping, bulk operations, duplicate detection.
+- Phase 2: Basic first-worksheet Excel/CSV import with header matching, automatic new-column creation, bulk insert, and exact-row duplicate skipping is implemented. Advanced multi-sheet import, interactive column mapping, and richer bulk operations remain planned.
 - Phase 3: Team accounts, roles, cloud sync and conflict handling.
 - Phase 4: Advanced search, attachments, activity history.
 - Phase 5: Automated backup verification, restore and migration tooling.
